@@ -194,6 +194,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # close_tab = "prefix+shift+x"
 # rename_pane = "prefix+shift+p"
 # edit_scrollback = "prefix+e"
+# copy_mode = "prefix+["
 # focus_pane_left = "prefix+h"
 # focus_pane_down = "prefix+j"
 # focus_pane_up = "prefix+k"
@@ -216,6 +217,36 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # navigate_pane_down = "j"
 # navigate_pane_up = "k"
 # navigate_pane_right = "l"     # right arrow always focuses the pane to the right
+
+# Copy-mode motions/actions (vi-style defaults shown). Set only the ones you
+# want to change; each accepts one key or an array of keys. Unmodified keys are
+# fine here because copy mode is modal. Arrow keys, PageUp/PageDown, Home/End,
+# Enter and Esc always work and cannot be rebound. A changed binding displaces
+# a default that used the same key. See the keyboard docs for an emacs-style
+# example.
+# [keys.copy_mode_keys]
+# cursor_left = "h"
+# cursor_down = "j"
+# cursor_up = "k"
+# cursor_right = "l"
+# line_start = "0"
+# line_end = "$"
+# first_non_blank = "^"
+# word_next = "w"
+# word_prev = "b"
+# word_end = "e"
+# paragraph_prev = "{"
+# paragraph_next = "}"
+# history_top = "g"
+# history_bottom = "G"
+# page_up = "ctrl+b"
+# page_down = "ctrl+f"
+# half_page_up = "ctrl+u"
+# half_page_down = "ctrl+d"
+# begin_selection = ["v", "space"]
+# select_line = "V"
+# copy = "y"
+# cancel = "q"
 
 # Custom commands use the same binding syntax.
 # type = "shell" runs detached in the background.

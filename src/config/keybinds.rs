@@ -286,6 +286,34 @@ pub struct NavigateKeybinds {
     pub pane_right: ActionKeybinds,
 }
 
+/// Parsed per-function keybinds used inside copy mode. Each field holds the
+/// direct (non-prefix) triggers for that motion or action.
+#[derive(Debug, Clone, Default)]
+pub struct CopyModeKeybinds {
+    pub cursor_left: ActionKeybinds,
+    pub cursor_down: ActionKeybinds,
+    pub cursor_up: ActionKeybinds,
+    pub cursor_right: ActionKeybinds,
+    pub line_start: ActionKeybinds,
+    pub line_end: ActionKeybinds,
+    pub first_non_blank: ActionKeybinds,
+    pub word_next: ActionKeybinds,
+    pub word_prev: ActionKeybinds,
+    pub word_end: ActionKeybinds,
+    pub paragraph_prev: ActionKeybinds,
+    pub paragraph_next: ActionKeybinds,
+    pub history_top: ActionKeybinds,
+    pub history_bottom: ActionKeybinds,
+    pub page_up: ActionKeybinds,
+    pub page_down: ActionKeybinds,
+    pub half_page_up: ActionKeybinds,
+    pub half_page_down: ActionKeybinds,
+    pub begin_selection: ActionKeybinds,
+    pub select_line: ActionKeybinds,
+    pub copy: ActionKeybinds,
+    pub cancel: ActionKeybinds,
+}
+
 /// Parsed keybinds for Herdr actions.
 #[derive(Debug, Clone)]
 pub struct Keybinds {
@@ -318,6 +346,8 @@ pub struct Keybinds {
     pub rename_pane: ActionKeybinds,
     pub edit_scrollback: ActionKeybinds,
     pub copy_mode: ActionKeybinds,
+    /// Per-function keybinds used inside copy mode. Not chords; configured via `[keys.copy_mode_keys]`.
+    pub copy_mode_keys: CopyModeKeybinds,
     pub focus_pane_left: ActionKeybinds,
     pub focus_pane_down: ActionKeybinds,
     pub focus_pane_up: ActionKeybinds,
@@ -480,6 +510,7 @@ impl Config {
             rename_pane: empty_action!(),
             edit_scrollback: empty_action!(),
             copy_mode: empty_action!(),
+            copy_mode_keys: parse_copy_mode_keybinds(&self.keys.copy_mode_keys, &mut diagnostics),
             focus_pane_left: empty_action!(),
             focus_pane_down: empty_action!(),
             focus_pane_up: empty_action!(),
@@ -746,6 +777,94 @@ fn append_custom_command_bindings(
     }
 }
 
+fn parse_copy_mode_keybinds(
+    config: &crate::config::CopyModeKeysConfig,
+    diagnostics: &mut Vec<String>,
+) -> CopyModeKeybinds {
+    // Copy-mode keys have no per-field user tracking, so a field whose value
+    // differs from its vi default is treated as user intent: it claims its
+    // combos first and silently displaces untouched defaults, mirroring how
+    // user [keys] bindings displace global defaults. Same-source collisions
+    // keep the first field and report a diagnostic.
+    let defaults = crate::config::CopyModeKeysConfig::default();
+    let mut registry = BindingRegistry::new(
+        (KeyCode::Null, KeyModifiers::empty()),
+        BindingSource::Default,
+    );
+    let mut keybinds = CopyModeKeybinds::default();
+
+    macro_rules! apply_fields {
+        ($pass:expr, $( $name:ident ),+ $(,)?) => {
+            $(
+                let source = if config.$name == defaults.$name {
+                    BindingSource::Default
+                } else {
+                    BindingSource::User
+                };
+                if source == $pass {
+                    keybinds.$name = parse_copy_mode_bindings(
+                        concat!("keys.copy_mode_keys.", stringify!($name)),
+                        &config.$name,
+                        &mut registry,
+                        diagnostics,
+                        source,
+                    );
+                }
+            )+
+        };
+    }
+
+    for pass in [BindingSource::User, BindingSource::Default] {
+        apply_fields!(
+            pass,
+            cursor_left,
+            cursor_down,
+            cursor_up,
+            cursor_right,
+            line_start,
+            line_end,
+            first_non_blank,
+            word_next,
+            word_prev,
+            word_end,
+            paragraph_prev,
+            paragraph_next,
+            history_top,
+            history_bottom,
+            page_up,
+            page_down,
+            half_page_up,
+            half_page_down,
+            begin_selection,
+            select_line,
+            copy,
+            cancel,
+        );
+    }
+
+    keybinds
+}
+
+/// Parse a single copy-mode action's bindings. Copy mode is modal, so
+/// unmodified printable keys are allowed (unlike global bindings). `prefix+`
+/// triggers, `1..9` ranges, the always-on built-in keys, and combos already
+/// claimed by another copy-mode function are rejected.
+fn parse_copy_mode_bindings(
+    field: &str,
+    config: &BindingConfig,
+    registry: &mut BindingRegistry,
+    diagnostics: &mut Vec<String>,
+    source: BindingSource,
+) -> ActionKeybinds {
+    parse_single_bindings(field, config, diagnostics, |binding, diagnostics| {
+        if reject_copy_mode_binding(field, binding, registry, diagnostics, source) {
+            return false;
+        }
+        registry.register(binding, field, source);
+        true
+    })
+}
+
 fn parse_action_bindings(
     field: &str,
     config: &BindingConfig,
@@ -753,33 +872,13 @@ fn parse_action_bindings(
     diagnostics: &mut Vec<String>,
     source: BindingSource,
 ) -> ActionKeybinds {
-    let mut bindings = Vec::new();
-    for raw in config.values() {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            continue;
+    parse_single_bindings(field, config, diagnostics, |binding, diagnostics| {
+        if reject_binding(field, binding, registry, diagnostics, source) {
+            return false;
         }
-        match parse_binding_string(raw) {
-            Some(ParsedBinding::Single(binding)) => {
-                if reject_binding(field, &binding, registry, diagnostics, source) {
-                    continue;
-                }
-                registry.register(&binding, field, source);
-                bindings.push(binding);
-            }
-            Some(ParsedBinding::Range(_)) => {
-                let diag = format!("range keybinding is only valid for indexed actions: {field} = {raw:?}; disabling binding");
-                warn!(message = %diag, "config diagnostic");
-                diagnostics.push(diag);
-            }
-            None => {
-                let diag = format!("invalid keybinding: {field} = {raw:?}; disabling binding");
-                warn!(message = %diag, "config diagnostic");
-                diagnostics.push(diag);
-            }
-        }
-    }
-    ActionKeybinds { bindings }
+        registry.register(binding, field, source);
+        true
+    })
 }
 
 fn parse_navigate_bindings(
@@ -789,6 +888,24 @@ fn parse_navigate_bindings(
     diagnostics: &mut Vec<String>,
     source: BindingSource,
 ) -> ActionKeybinds {
+    parse_single_bindings(field, config, diagnostics, |binding, diagnostics| {
+        if reject_navigate_binding(field, binding, registry, diagnostics, source) {
+            return false;
+        }
+        registry.register(binding, field, source);
+        true
+    })
+}
+
+/// Shared parse loop for binding families that accept only single (non-range)
+/// bindings. `keep` decides per parsed binding whether it survives, emitting
+/// its own diagnostics and doing any registry bookkeeping.
+fn parse_single_bindings(
+    field: &str,
+    config: &BindingConfig,
+    diagnostics: &mut Vec<String>,
+    mut keep: impl FnMut(&ResolvedBinding, &mut Vec<String>) -> bool,
+) -> ActionKeybinds {
     let mut bindings = Vec::new();
     for raw in config.values() {
         let raw = raw.trim();
@@ -797,11 +914,9 @@ fn parse_navigate_bindings(
         }
         match parse_binding_string(raw) {
             Some(ParsedBinding::Single(binding)) => {
-                if reject_navigate_binding(field, &binding, registry, diagnostics, source) {
-                    continue;
+                if keep(&binding, diagnostics) {
+                    bindings.push(binding);
                 }
-                registry.register(&binding, field, source);
-                bindings.push(binding);
             }
             Some(ParsedBinding::Range(_)) => {
                 let diag = format!("range keybinding is only valid for indexed actions: {field} = {raw:?}; disabling binding");
@@ -1002,6 +1117,67 @@ fn reject_binding(
             "unsafe direct keybinding: {field} = {:?} would intercept typing; use {:?} to require the prefix; disabling binding",
             binding.label, suggestion
         );
+        warn!(message = %diag, "config diagnostic");
+        diagnostics.push(diag);
+        return true;
+    }
+
+    false
+}
+
+/// Keys copy mode always handles itself before config resolution, matched by
+/// key code alone (any modifiers). Bindings on them could never trigger.
+fn is_copy_mode_reserved_key(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::Esc
+            | KeyCode::Enter
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::PageUp
+            | KeyCode::PageDown
+            | KeyCode::Home
+            | KeyCode::End
+    )
+}
+
+fn reject_copy_mode_binding(
+    field: &str,
+    binding: &ResolvedBinding,
+    registry: &BindingRegistry,
+    diagnostics: &mut Vec<String>,
+    source: BindingSource,
+) -> bool {
+    if binding.trigger.is_prefix() {
+        let diag = format!(
+            "copy mode keybinding must not include prefix: {field} = {:?}; disabling binding",
+            binding.label
+        );
+        warn!(message = %diag, "config diagnostic");
+        diagnostics.push(diag);
+        return true;
+    }
+
+    if is_copy_mode_reserved_key(binding.trigger.combo().0) {
+        let diag = format!(
+            "copy mode always handles enter, esc, arrows, pageup/pagedown, and home/end itself: {field} = {:?} can never trigger; disabling binding",
+            binding.label
+        );
+        warn!(message = %diag, "config diagnostic");
+        diagnostics.push(diag);
+        return true;
+    }
+
+    if let Some(first_binding) = registry.conflict(binding) {
+        if source == BindingSource::Default && first_binding.source == BindingSource::User {
+            // A changed field displaces an untouched vi default silently,
+            // mirroring how user [keys] bindings displace global defaults.
+            return true;
+        }
+        let first_field = &first_binding.field;
+        let diag = format!("{}: kept {first_field}, disabled {field}", binding.label);
         warn!(message = %diag, "config diagnostic");
         diagnostics.push(diag);
         return true;
@@ -1300,13 +1476,25 @@ fn key_parts_match_combo(
     let actual_without_shift = actual_modifiers.difference(KeyModifiers::SHIFT);
     actual_modifiers.contains(KeyModifiers::SHIFT)
         && actual_without_shift == expected_modifiers
-        && shifted_char_matches_expected(actual_code, shifted_codepoint, expected_code)
+        && (shifted_char_matches_expected(actual_code, shifted_codepoint, expected_code)
+            || legacy_shifted_base_char_matches_expected(actual_code, expected_code))
         || legacy_shifted_ascii_letter_matches(
             actual_code,
             actual_modifiers,
             expected_code,
             expected_modifiers,
         )
+}
+
+/// Legacy terminals report shifted punctuation as the base key plus SHIFT with
+/// no shifted codepoint (e.g. `$` arrives as shift+4). Map the base character
+/// through the US-layout shift table so those keys still match bindings written
+/// as the shifted character. Only called when SHIFT is actually held.
+fn legacy_shifted_base_char_matches_expected(actual_code: KeyCode, expected_code: KeyCode) -> bool {
+    let (KeyCode::Char(actual), KeyCode::Char(expected)) = (actual_code, expected_code) else {
+        return false;
+    };
+    shifted_ascii_char(actual) == Some(expected)
 }
 
 fn key_codes_match(
@@ -1367,6 +1555,37 @@ fn shifted_char_matches_expected(
         return true;
     }
     matches!(actual_code, KeyCode::Char(actual) if actual == expected && is_shifted_punctuation(expected))
+}
+
+/// US-layout base-key -> shifted-character table, the inverse direction of
+/// [`is_shifted_punctuation`]: given the unshifted key a legacy terminal
+/// reports, name the character Shift produces on it.
+fn shifted_ascii_char(ch: char) -> Option<char> {
+    match ch {
+        'a'..='z' => Some(ch.to_ascii_uppercase()),
+        '1' => Some('!'),
+        '2' => Some('@'),
+        '3' => Some('#'),
+        '4' => Some('$'),
+        '5' => Some('%'),
+        '6' => Some('^'),
+        '7' => Some('&'),
+        '8' => Some('*'),
+        '9' => Some('('),
+        '0' => Some(')'),
+        '-' => Some('_'),
+        '=' => Some('+'),
+        '[' => Some('{'),
+        ']' => Some('}'),
+        '\\' => Some('|'),
+        ';' => Some(':'),
+        '\'' => Some('"'),
+        ',' => Some('<'),
+        '.' => Some('>'),
+        '/' => Some('?'),
+        '`' => Some('~'),
+        _ => None,
+    }
 }
 
 fn is_shifted_punctuation(ch: char) -> bool {
@@ -1539,6 +1758,162 @@ next_tab = "prefix+n"
     fn back_and_forth_keybinds_are_unset_by_default() {
         let kb = Config::default().keybinds();
         assert!(kb.last_pane.bindings.is_empty());
+    }
+
+    #[test]
+    fn copy_mode_keys_default_to_vi() {
+        let kb = Config::default().keybinds();
+        let cm = &kb.copy_mode_keys;
+        assert!(cm
+            .cursor_left
+            .matches_direct_key(TerminalKey::new(KeyCode::Char('h'), KeyModifiers::empty())));
+        assert!(cm
+            .copy
+            .matches_direct_key(TerminalKey::new(KeyCode::Char('y'), KeyModifiers::empty())));
+        assert!(cm
+            .page_up
+            .matches_direct_key(TerminalKey::new(KeyCode::Char('b'), KeyModifiers::CONTROL)));
+        assert!(cm
+            .begin_selection
+            .matches_direct_key(TerminalKey::new(KeyCode::Char(' '), KeyModifiers::empty())));
+    }
+
+    #[test]
+    fn copy_mode_keys_partial_override_keeps_vi_defaults() {
+        let config: Config = toml::from_str(
+            r#"
+[keys.copy_mode_keys]
+cursor_right = "ctrl+f"
+copy = ["alt+w", "ctrl+w"]
+cancel = "ctrl+g"
+"#,
+        )
+        .unwrap();
+        let kb = config.keybinds();
+        let cm = &kb.copy_mode_keys;
+
+        // Overridden fields use the new bindings and drop their vi default.
+        assert!(cm
+            .cursor_right
+            .matches_direct_key(TerminalKey::new(KeyCode::Char('f'), KeyModifiers::CONTROL)));
+        assert!(!cm
+            .cursor_right
+            .matches_direct_key(TerminalKey::new(KeyCode::Char('l'), KeyModifiers::empty())));
+        assert!(cm
+            .copy
+            .matches_direct_key(TerminalKey::new(KeyCode::Char('w'), KeyModifiers::ALT)));
+        assert!(cm
+            .copy
+            .matches_direct_key(TerminalKey::new(KeyCode::Char('w'), KeyModifiers::CONTROL)));
+        assert!(cm
+            .cancel
+            .matches_direct_key(TerminalKey::new(KeyCode::Char('g'), KeyModifiers::CONTROL)));
+
+        // Unspecified fields keep their vi defaults.
+        assert!(cm
+            .cursor_left
+            .matches_direct_key(TerminalKey::new(KeyCode::Char('h'), KeyModifiers::empty())));
+        assert!(config.collect_diagnostics().is_empty());
+    }
+
+    #[test]
+    fn copy_mode_keys_reject_prefix_binding() {
+        let config: Config = toml::from_str(
+            r#"
+[keys.copy_mode_keys]
+copy = "prefix+y"
+"#,
+        )
+        .unwrap();
+        let kb = config.keybinds();
+        assert!(kb.copy_mode_keys.copy.bindings.is_empty());
+        assert!(config
+            .collect_diagnostics()
+            .iter()
+            .any(|d| d.contains("copy mode keybinding must not include prefix")));
+    }
+
+    #[test]
+    fn copy_mode_changed_binding_displaces_default_silently() {
+        // cursor_right takes ctrl+f, which the default page_down used; the
+        // displaced default is dropped without a diagnostic, mirroring how
+        // user [keys] bindings displace global defaults.
+        let config: Config = toml::from_str(
+            r#"
+[keys.copy_mode_keys]
+cursor_right = "ctrl+f"
+"#,
+        )
+        .unwrap();
+        let kb = config.keybinds();
+        let cm = &kb.copy_mode_keys;
+        assert!(cm
+            .cursor_right
+            .matches_direct_key(TerminalKey::new(KeyCode::Char('f'), KeyModifiers::CONTROL)));
+        assert!(cm.page_down.bindings.is_empty());
+        assert!(config.collect_diagnostics().is_empty());
+    }
+
+    #[test]
+    fn copy_mode_conflicting_changed_bindings_keep_first_with_diagnostic() {
+        let config: Config = toml::from_str(
+            r#"
+[keys.copy_mode_keys]
+copy = "ctrl+w"
+cancel = "ctrl+w"
+"#,
+        )
+        .unwrap();
+        let kb = config.keybinds();
+        let cm = &kb.copy_mode_keys;
+        assert!(cm
+            .copy
+            .matches_direct_key(TerminalKey::new(KeyCode::Char('w'), KeyModifiers::CONTROL)));
+        assert!(cm.cancel.bindings.is_empty());
+        assert!(config
+            .collect_diagnostics()
+            .iter()
+            .any(|d| d.contains("kept keys.copy_mode_keys.copy")
+                && d.contains("disabled keys.copy_mode_keys.cancel")));
+    }
+
+    #[test]
+    fn copy_mode_reserved_builtin_keys_are_rejected_with_diagnostic() {
+        let config: Config = toml::from_str(
+            r#"
+[keys.copy_mode_keys]
+cancel = "enter"
+begin_selection = "ctrl+left"
+"#,
+        )
+        .unwrap();
+        let kb = config.keybinds();
+        let cm = &kb.copy_mode_keys;
+        assert!(cm.cancel.bindings.is_empty());
+        assert!(cm.begin_selection.bindings.is_empty());
+        let diagnostics = config.collect_diagnostics();
+        assert!(diagnostics
+            .iter()
+            .any(|d| d.contains("can never trigger") && d.contains("keys.copy_mode_keys.cancel")));
+        assert!(diagnostics.iter().any(|d| d.contains("can never trigger")
+            && d.contains("keys.copy_mode_keys.begin_selection")));
+    }
+
+    #[test]
+    fn legacy_shift_base_key_matches_shifted_punctuation_binding() {
+        // Legacy terminals report `$` as shift+4 with no shifted codepoint;
+        // this must match a "$" binding on every binding surface.
+        let dollar = ActionKeybinds::direct("$");
+        assert!(
+            dollar.matches_direct_key(TerminalKey::new(KeyCode::Char('4'), KeyModifiers::SHIFT))
+        );
+        // Plain 4 without shift must not match.
+        assert!(
+            !dollar.matches_direct_key(TerminalKey::new(KeyCode::Char('4'), KeyModifiers::empty()))
+        );
+
+        let brace = ActionKeybinds::direct("{");
+        assert!(brace.matches_direct_key(TerminalKey::new(KeyCode::Char('['), KeyModifiers::SHIFT)));
     }
 
     #[test]

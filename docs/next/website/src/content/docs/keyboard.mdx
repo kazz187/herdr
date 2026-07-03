@@ -66,6 +66,29 @@ The full keymap and the binding syntax live in the [keybinding reference](/docs/
 
 Press `prefix+[` to enter copy mode for the focused pane. Use `h/j/k/l`, `w/b/e`, `{`/`}`, and `ctrl+b`/`ctrl+f` to move, `v` or Space to start a selection, `y` or Enter to copy it, and `q` or Esc to leave without copying. Mouse drag-select copies without entering copy mode at all.
 
+Every copy-mode motion and action is individually rebindable under `[keys.copy_mode_keys]`. Defaults are vi-style; set only the functions you want to change and the rest keep their vi default. Because copy mode is modal, unmodified keys (like `h` or `y`) are allowed here, and each function accepts one key or an array of keys. A changed binding displaces a default that used the same key, and binding the same key to two functions reports a config diagnostic. Arrow keys, PageUp/PageDown, Home/End, Enter and Esc always work regardless of this table and cannot be rebound. For example, an emacs-style layout:
+
+```toml
+[keys.copy_mode_keys]
+cursor_left = "ctrl+b"
+cursor_down = "ctrl+n"
+cursor_up = "ctrl+p"
+cursor_right = "ctrl+f"
+line_start = "ctrl+a"
+line_end = "ctrl+e"
+word_next = "alt+f"
+word_prev = "alt+b"
+page_down = "ctrl+v"
+page_up = "alt+v"
+history_top = "alt+<"
+history_bottom = "alt+>"
+begin_selection = "ctrl+space"
+copy = ["alt+w", "ctrl+w"]
+cancel = "ctrl+g"
+```
+
+The full list of copy-mode functions and their vi defaults is in the [keybinding reference](/docs/configuration/#keybindings).
+
 ## Change anything
 
 Every binding is configurable, including the prefix itself:

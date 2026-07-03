@@ -307,6 +307,93 @@ pub struct LoadedConfig {
     pub invalid_sections: Vec<String>,
 }
 
+/// Per-function keybindings used inside keyboard copy mode.
+///
+/// Copy mode is modal, so unmodified printable keys (e.g. `h`, `y`) are safe
+/// here and are parsed without the "unsafe direct keybinding" rejection that
+/// applies to global `[keys]` bindings. The `prefix+` concept does not apply.
+/// Each field accepts one key or an array of keys. Unspecified fields keep
+/// their vi default, so a partial `[keys.copy_mode_keys]` table only remaps the
+/// functions it names. Arrow keys, PageUp/PageDown, Home/End, Enter and Esc are
+/// always available regardless of this table.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CopyModeKeysConfig {
+    /// Move the cursor left. Default: "h".
+    pub cursor_left: BindingConfig,
+    /// Move the cursor down. Default: "j".
+    pub cursor_down: BindingConfig,
+    /// Move the cursor up. Default: "k".
+    pub cursor_up: BindingConfig,
+    /// Move the cursor right. Default: "l".
+    pub cursor_right: BindingConfig,
+    /// Jump to the start of the line. Default: "0".
+    pub line_start: BindingConfig,
+    /// Jump to the end of the line. Default: "$".
+    pub line_end: BindingConfig,
+    /// Jump to the first non-blank character. Default: "^".
+    pub first_non_blank: BindingConfig,
+    /// Move to the start of the next word. Default: "w".
+    pub word_next: BindingConfig,
+    /// Move to the start of the previous word. Default: "b".
+    pub word_prev: BindingConfig,
+    /// Move to the end of the next word. Default: "e".
+    pub word_end: BindingConfig,
+    /// Move to the previous paragraph. Default: "{".
+    pub paragraph_prev: BindingConfig,
+    /// Move to the next paragraph. Default: "}".
+    pub paragraph_next: BindingConfig,
+    /// Jump to the top of history. Default: "g".
+    pub history_top: BindingConfig,
+    /// Jump to the bottom of history. Default: "G".
+    pub history_bottom: BindingConfig,
+    /// Scroll up one page. Default: "ctrl+b".
+    pub page_up: BindingConfig,
+    /// Scroll down one page. Default: "ctrl+f".
+    pub page_down: BindingConfig,
+    /// Scroll up half a page. Default: "ctrl+u".
+    pub half_page_up: BindingConfig,
+    /// Scroll down half a page. Default: "ctrl+d".
+    pub half_page_down: BindingConfig,
+    /// Start a character-wise selection. Default: ["v", "space"].
+    pub begin_selection: BindingConfig,
+    /// Start a line-wise selection. Default: "V".
+    pub select_line: BindingConfig,
+    /// Copy the selection and leave copy mode. Default: "y" (Enter always works too).
+    pub copy: BindingConfig,
+    /// Leave copy mode without copying. Default: "q" (Esc always works too).
+    pub cancel: BindingConfig,
+}
+
+impl Default for CopyModeKeysConfig {
+    fn default() -> Self {
+        Self {
+            cursor_left: BindingConfig::one("h"),
+            cursor_down: BindingConfig::one("j"),
+            cursor_up: BindingConfig::one("k"),
+            cursor_right: BindingConfig::one("l"),
+            line_start: BindingConfig::one("0"),
+            line_end: BindingConfig::one("$"),
+            first_non_blank: BindingConfig::one("^"),
+            word_next: BindingConfig::one("w"),
+            word_prev: BindingConfig::one("b"),
+            word_end: BindingConfig::one("e"),
+            paragraph_prev: BindingConfig::one("{"),
+            paragraph_next: BindingConfig::one("}"),
+            history_top: BindingConfig::one("g"),
+            history_bottom: BindingConfig::one("G"),
+            page_up: BindingConfig::one("ctrl+b"),
+            page_down: BindingConfig::one("ctrl+f"),
+            half_page_up: BindingConfig::one("ctrl+u"),
+            half_page_down: BindingConfig::one("ctrl+d"),
+            begin_selection: BindingConfig::Many(vec!["v".to_string(), "space".to_string()]),
+            select_line: BindingConfig::one("V"),
+            copy: BindingConfig::one("y"),
+            cancel: BindingConfig::one("q"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct KeysConfig {
     /// Prefix key to enter prefix mode (e.g. "ctrl+b", "f12", "esc").
@@ -381,6 +468,8 @@ pub struct KeysConfig {
     pub edit_scrollback: BindingConfig,
     /// Enter keyboard copy mode for the focused pane. Default: "prefix+[".
     pub copy_mode: BindingConfig,
+    /// Per-function keybindings used inside copy mode. vi defaults; see `[keys.copy_mode_keys]`.
+    pub copy_mode_keys: CopyModeKeysConfig,
     /// Focus the pane to the left. Default: "prefix+h".
     pub focus_pane_left: BindingConfig,
     /// Focus the pane below. Default: "prefix+j".
@@ -501,6 +590,8 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     copy_mode: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    copy_mode_keys: Option<CopyModeKeysConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     focus_pane_left: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     focus_pane_down: Option<BindingConfig>,
@@ -593,6 +684,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(rename_pane);
         apply_field!(edit_scrollback);
         apply_field!(copy_mode);
+        apply_field!(copy_mode_keys);
         apply_field!(focus_pane_left);
         apply_field!(focus_pane_down);
         apply_field!(focus_pane_up);
@@ -691,6 +783,7 @@ impl KeysConfig {
         copy_effective_action_field!(rename_pane, keybinds.rename_pane);
         copy_effective_action_field!(edit_scrollback, keybinds.edit_scrollback);
         copy_effective_action_field!(copy_mode, keybinds.copy_mode);
+        copy_user_field!(copy_mode_keys);
         copy_effective_action_field!(focus_pane_left, keybinds.focus_pane_left);
         copy_effective_action_field!(focus_pane_down, keybinds.focus_pane_down);
         copy_effective_action_field!(focus_pane_up, keybinds.focus_pane_up);
@@ -948,6 +1041,7 @@ impl Default for KeysConfig {
             rename_pane: BindingConfig::one("prefix+shift+p"),
             edit_scrollback: BindingConfig::one("prefix+e"),
             copy_mode: BindingConfig::one("prefix+["),
+            copy_mode_keys: CopyModeKeysConfig::default(),
             focus_pane_left: BindingConfig::one("prefix+h"),
             focus_pane_down: BindingConfig::one("prefix+j"),
             focus_pane_up: BindingConfig::one("prefix+k"),

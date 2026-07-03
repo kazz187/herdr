@@ -159,6 +159,82 @@ pub(super) fn keybind_help_groups(app: &AppState) -> Vec<HelpGroup> {
     ];
     groups.push(("panes", panes));
 
+    let cm = &kb.copy_mode_keys;
+    let copy_mode = vec![
+        help_entry(
+            format!(
+                "{} / {} / {} / {}",
+                keybind_label(&cm.cursor_left),
+                keybind_label(&cm.cursor_down),
+                keybind_label(&cm.cursor_up),
+                keybind_label(&cm.cursor_right)
+            ),
+            "move cursor",
+        ),
+        help_entry(
+            format!(
+                "{} / {} / {}",
+                keybind_label(&cm.word_next),
+                keybind_label(&cm.word_prev),
+                keybind_label(&cm.word_end)
+            ),
+            "word next / prev / end",
+        ),
+        help_entry(
+            format!(
+                "{} / {}",
+                keybind_label(&cm.paragraph_prev),
+                keybind_label(&cm.paragraph_next)
+            ),
+            "paragraph prev / next",
+        ),
+        help_entry(
+            format!(
+                "{} / {} / {}",
+                keybind_label(&cm.line_start),
+                keybind_label(&cm.line_end),
+                keybind_label(&cm.first_non_blank)
+            ),
+            "line start / end / first non-blank",
+        ),
+        help_entry(
+            format!(
+                "{} / {}",
+                keybind_label(&cm.history_top),
+                keybind_label(&cm.history_bottom)
+            ),
+            "history top / bottom",
+        ),
+        help_entry(
+            format!(
+                "{} / {}",
+                keybind_label(&cm.page_up),
+                keybind_label(&cm.page_down)
+            ),
+            "page up / down",
+        ),
+        help_entry(
+            format!(
+                "{} / {}",
+                keybind_label(&cm.half_page_up),
+                keybind_label(&cm.half_page_down)
+            ),
+            "half page up / down",
+        ),
+        help_entry(keybind_label(&cm.begin_selection), "begin selection"),
+        help_entry(keybind_label(&cm.select_line), "select line"),
+        help_entry(
+            format!("{} / enter", keybind_label(&cm.copy)),
+            "copy and exit",
+        ),
+        help_entry(
+            format!("{} / esc", keybind_label(&cm.cancel)),
+            "exit without copying",
+        ),
+        help_entry("arrows / pgup / pgdn / home / end", "always available"),
+    ];
+    groups.push(("copy mode", copy_mode));
+
     if !kb.custom_commands.is_empty() {
         groups.push((
             "custom",

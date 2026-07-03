@@ -78,22 +78,88 @@ pub(super) fn render_copy_mode_overlay(app: &AppState, frame: &mut Frame, area: 
     } else {
         "select"
     };
-    let line = Line::from(vec![
-        Span::styled(" COPY ", mode_style),
-        Span::raw(" "),
-        Span::styled("h/j/k/l w/b/e { }", key),
-        Span::styled(" move  ", dim),
-        Span::styled("v/space", key),
-        Span::styled(format!(" {select}  "), dim),
-        Span::styled("y/enter", key),
-        Span::styled(" copy  ", dim),
-        Span::styled("q/esc", key),
-        Span::styled(" exit", dim),
-    ]);
+    let hint = copy_mode_hint(&app.keybinds.copy_mode_keys);
+    let mut spans = vec![Span::styled(" COPY ", mode_style), Span::raw(" ")];
+    if !hint.move_keys.is_empty() {
+        spans.push(Span::styled(hint.move_keys, key));
+        spans.push(Span::styled(" move  ", dim));
+    }
+    if !hint.select_keys.is_empty() {
+        spans.push(Span::styled(hint.select_keys, key));
+        spans.push(Span::styled(format!(" {select}  "), dim));
+    }
+    spans.push(Span::styled(hint.copy_keys, key));
+    spans.push(Span::styled(" copy  ", dim));
+    spans.push(Span::styled(hint.exit_keys, key));
+    spans.push(Span::styled(" exit", dim));
+    let line = Line::from(spans);
 
     let overlay_y = area.y + area.height.saturating_sub(1);
     let overlay_area = Rect::new(area.x, overlay_y, area.width, 1);
     render_bottom_bar(frame, overlay_area, line, app.palette.panel_bg);
+}
+
+struct CopyModeHint {
+    move_keys: String,
+    select_keys: String,
+    copy_keys: String,
+    exit_keys: String,
+}
+
+/// Build the copy-mode hint texts from the configured bindings so the overlay
+/// reflects whatever `[keys.copy_mode_keys]` says. Unbound functions are
+/// skipped instead of leaving dangling separators, and the always-on Enter/Esc
+/// keys are appended to the copy/exit hints. With the vi defaults this renders
+/// "h/j/k/l w/b/e { }", "v/space", "y/enter", and "q/esc".
+fn copy_mode_hint(cm: &crate::config::CopyModeKeybinds) -> CopyModeHint {
+    let first = |bindings: &crate::config::ActionKeybinds| {
+        bindings
+            .bindings
+            .first()
+            .map(|binding| binding.label.clone())
+    };
+    let join = |parts: Vec<Option<String>>, sep: &str| {
+        parts.into_iter().flatten().collect::<Vec<_>>().join(sep)
+    };
+
+    let cursors = join(
+        vec![
+            first(&cm.cursor_left),
+            first(&cm.cursor_down),
+            first(&cm.cursor_up),
+            first(&cm.cursor_right),
+        ],
+        "/",
+    );
+    let words = join(
+        vec![
+            first(&cm.word_next),
+            first(&cm.word_prev),
+            first(&cm.word_end),
+        ],
+        "/",
+    );
+    let paragraphs = join(
+        vec![first(&cm.paragraph_prev), first(&cm.paragraph_next)],
+        " ",
+    );
+    let move_keys = [cursors, words, paragraphs]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let mut copy_parts = cm.copy.labels();
+    copy_parts.push("enter".to_string());
+    let mut exit_parts = cm.cancel.labels();
+    exit_parts.push("esc".to_string());
+
+    CopyModeHint {
+        move_keys,
+        select_keys: cm.begin_selection.labels().join("/"),
+        copy_keys: copy_parts.join("/"),
+        exit_keys: exit_parts.join("/"),
+    }
 }
 
 pub(super) fn render_navigate_overlay(app: &AppState, frame: &mut Frame, area: Rect) {
@@ -281,4 +347,42 @@ pub(super) fn render_context_menu(app: &AppState, frame: &mut Frame) {
         .highlight_symbol(" ");
     let mut state = ListState::default().with_selected(Some(menu.list.highlighted));
     frame.render_stateful_widget(list, inner, &mut state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn copy_mode_keybinds(config_toml: &str) -> crate::config::CopyModeKeybinds {
+        let config: crate::config::Config = toml::from_str(config_toml).expect("valid config");
+        config.keybinds().copy_mode_keys
+    }
+
+    #[test]
+    fn copy_mode_hint_defaults_match_vi_layout() {
+        let hint = copy_mode_hint(&copy_mode_keybinds(""));
+        assert_eq!(hint.move_keys, "h/j/k/l w/b/e { }");
+        assert_eq!(hint.select_keys, "v/space");
+        assert_eq!(hint.copy_keys, "y/enter");
+        assert_eq!(hint.exit_keys, "q/esc");
+    }
+
+    #[test]
+    fn copy_mode_hint_skips_unbound_functions() {
+        let hint = copy_mode_hint(&copy_mode_keybinds(
+            r#"
+[keys.copy_mode_keys]
+cursor_left = ""
+word_next = ""
+word_prev = ""
+word_end = ""
+begin_selection = ""
+copy = ""
+"#,
+        ));
+        assert_eq!(hint.move_keys, "j/k/l { }");
+        assert_eq!(hint.select_keys, "");
+        assert_eq!(hint.copy_keys, "enter");
+        assert_eq!(hint.exit_keys, "q/esc");
+    }
 }

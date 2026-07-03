@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- Added `[keys.copy_mode_keys]` to rebind each copy-mode motion and action individually (cursor moves, word/paragraph motions, history jumps, paging, selection, copy, cancel). Defaults stay vi-style and unspecified functions keep their default, so an emacs-style layout is just a config block.
 - Added `ui.sidebar_collapsed_mode = "hidden"` to make a collapsed sidebar use zero width while keeping the existing compact rail as the default. (#842)
 - Added `herdr completion <shell>` / `herdr completions <shell>` to generate shell completion scripts for bash, elvish, fish, PowerShell, and zsh. (#435)
 - Added `session.snapshot` to bootstrap client runtime state in one socket API response before subscribing to events.

@@ -125,46 +125,104 @@ impl AppState {
             _ => {}
         }
 
-        match (key.code, key.modifiers) {
-            (KeyCode::Char('b'), mods) if mods.contains(KeyModifiers::CONTROL) => {
-                self.scroll_copy_mode_page(terminal_runtimes, -1, false)
-            }
-            (KeyCode::Char('f'), mods) if mods.contains(KeyModifiers::CONTROL) => {
-                self.scroll_copy_mode_page(terminal_runtimes, 1, false)
-            }
-            (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
-                self.scroll_copy_mode_page(terminal_runtimes, -1, true)
-            }
-            (KeyCode::Char('d'), mods) if mods.contains(KeyModifiers::CONTROL) => {
-                self.scroll_copy_mode_page(terminal_runtimes, 1, true)
-            }
-            _ => {}
-        }
-
-        let Some(ch) = copy_mode_command_char(key) else {
+        // Arrows, PageUp/Down, Home/End, Enter and Esc above are always
+        // available. The remaining motions/actions are resolved from the
+        // user-configurable `[keys.copy_mode_keys]` bindings (vi by default).
+        let Some(action) = self.resolve_copy_mode_action(key) else {
             return;
         };
-        match ch {
-            'q' => self.exit_copy_mode(terminal_runtimes, false),
-            'y' => self.exit_copy_mode(terminal_runtimes, true),
-            'v' | ' ' => self.begin_copy_mode_selection(terminal_runtimes),
-            'V' => self.select_copy_mode_line(terminal_runtimes),
-            'h' => self.move_copy_cursor(terminal_runtimes, 0, -1),
-            'j' => self.move_copy_cursor(terminal_runtimes, 1, 0),
-            'k' => self.move_copy_cursor(terminal_runtimes, -1, 0),
-            'l' => self.move_copy_cursor(terminal_runtimes, 0, 1),
-            'g' => self.copy_mode_history_top(terminal_runtimes),
-            'G' => self.copy_mode_history_bottom(terminal_runtimes),
-            '0' => self.copy_mode_line_edge(terminal_runtimes, false),
-            '$' => self.copy_mode_line_edge(terminal_runtimes, true),
-            '^' => self.copy_mode_first_non_blank(terminal_runtimes),
-            'w' => self.copy_mode_word_motion(terminal_runtimes, WordMotion::NextStart),
-            'b' => self.copy_mode_word_motion(terminal_runtimes, WordMotion::PreviousStart),
-            'e' => self.copy_mode_word_motion(terminal_runtimes, WordMotion::NextEnd),
-            '{' => self.copy_mode_paragraph(terminal_runtimes, -1),
-            '}' => self.copy_mode_paragraph(terminal_runtimes, 1),
-            _ => {}
+        match action {
+            CopyModeAction::Cursor { row, col } => {
+                self.move_copy_cursor(terminal_runtimes, row, col)
+            }
+            CopyModeAction::LineEdge { end } => self.copy_mode_line_edge(terminal_runtimes, end),
+            CopyModeAction::FirstNonBlank => self.copy_mode_first_non_blank(terminal_runtimes),
+            CopyModeAction::Word(motion) => self.copy_mode_word_motion(terminal_runtimes, motion),
+            CopyModeAction::Paragraph(direction) => {
+                self.copy_mode_paragraph(terminal_runtimes, direction)
+            }
+            CopyModeAction::HistoryTop => self.copy_mode_history_top(terminal_runtimes),
+            CopyModeAction::HistoryBottom => self.copy_mode_history_bottom(terminal_runtimes),
+            CopyModeAction::Scroll { direction, half } => {
+                self.scroll_copy_mode_page(terminal_runtimes, direction, half)
+            }
+            CopyModeAction::BeginSelection => self.begin_copy_mode_selection(terminal_runtimes),
+            CopyModeAction::SelectLine => self.select_copy_mode_line(terminal_runtimes),
+            CopyModeAction::Exit { copy } => self.exit_copy_mode(terminal_runtimes, copy),
         }
+    }
+
+    /// Resolve a key into a copy-mode action using the configured bindings.
+    /// Conflicts are already resolved at parse time, so at most one binding
+    /// matches a given chord; the table order is only a stable tie-break.
+    fn resolve_copy_mode_action(&self, key: TerminalKey) -> Option<CopyModeAction> {
+        if let Some(action) = self.copy_mode_action_for_key(key) {
+            return Some(action);
+        }
+        // Tolerate a Shift bit that cannot change the key's identity, matching
+        // the pre-configurable behavior: ctrl+shift+B still pages like ctrl+b
+        // (legacy terminals do not even report the Shift bit there), and
+        // shift+space still counts as space. Plain shift+letter is left alone
+        // so uppercase bindings like "V" stay distinct from "v".
+        let relaxed = copy_mode_shift_relaxed_key(key)?;
+        self.copy_mode_action_for_key(relaxed)
+    }
+
+    fn copy_mode_action_for_key(&self, key: TerminalKey) -> Option<CopyModeAction> {
+        use CopyModeAction::*;
+        let cm = &self.keybinds.copy_mode_keys;
+        let table: [(&crate::config::ActionKeybinds, CopyModeAction); 22] = [
+            (&cm.cursor_left, Cursor { row: 0, col: -1 }),
+            (&cm.cursor_down, Cursor { row: 1, col: 0 }),
+            (&cm.cursor_up, Cursor { row: -1, col: 0 }),
+            (&cm.cursor_right, Cursor { row: 0, col: 1 }),
+            (&cm.line_start, LineEdge { end: false }),
+            (&cm.line_end, LineEdge { end: true }),
+            (&cm.first_non_blank, FirstNonBlank),
+            (&cm.word_next, Word(WordMotion::NextStart)),
+            (&cm.word_prev, Word(WordMotion::PreviousStart)),
+            (&cm.word_end, Word(WordMotion::NextEnd)),
+            (&cm.paragraph_prev, Paragraph(-1)),
+            (&cm.paragraph_next, Paragraph(1)),
+            (&cm.history_top, HistoryTop),
+            (&cm.history_bottom, HistoryBottom),
+            (
+                &cm.page_up,
+                Scroll {
+                    direction: -1,
+                    half: false,
+                },
+            ),
+            (
+                &cm.page_down,
+                Scroll {
+                    direction: 1,
+                    half: false,
+                },
+            ),
+            (
+                &cm.half_page_up,
+                Scroll {
+                    direction: -1,
+                    half: true,
+                },
+            ),
+            (
+                &cm.half_page_down,
+                Scroll {
+                    direction: 1,
+                    half: true,
+                },
+            ),
+            (&cm.begin_selection, BeginSelection),
+            (&cm.select_line, SelectLine),
+            (&cm.copy, Exit { copy: true }),
+            (&cm.cancel, Exit { copy: false }),
+        ];
+        table
+            .into_iter()
+            .find(|(bindings, _)| bindings.matches_direct_key(key))
+            .map(|(_, action)| action)
     }
 
     fn exit_copy_mode(&mut self, terminal_runtimes: &TerminalRuntimeRegistry, copy: bool) {
@@ -534,6 +592,21 @@ impl AppState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyModeAction {
+    Cursor { row: i16, col: i16 },
+    LineEdge { end: bool },
+    FirstNonBlank,
+    Word(WordMotion),
+    Paragraph(i16),
+    HistoryTop,
+    HistoryBottom,
+    Scroll { direction: i16, half: bool },
+    BeginSelection,
+    SelectLine,
+    Exit { copy: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WordMotion {
     NextStart,
     PreviousStart,
@@ -627,49 +700,21 @@ fn copy_mode_page_lines(height: u16, half_page: bool) -> usize {
     }
 }
 
-fn copy_mode_command_char(key: TerminalKey) -> Option<char> {
-    if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
+/// Copy mode tolerates a held Shift on chords where Shift cannot change the
+/// key's identity: a letter inside a ctrl/alt/super chord (ctrl+shift+B pages
+/// like ctrl+b) and space. Returns the Shift-stripped key to retry with, or
+/// `None` when Shift is absent or meaningful (plain shift+letter selects the
+/// uppercase binding, and shifted punctuation is handled by the matcher).
+fn copy_mode_shift_relaxed_key(key: TerminalKey) -> Option<TerminalKey> {
+    if !key.modifiers.contains(KeyModifiers::SHIFT) {
         return None;
     }
-
-    if let Some(ch) = key.shifted_codepoint.and_then(char::from_u32) {
-        return Some(ch);
-    }
-
-    let KeyCode::Char(ch) = key.code else {
-        return None;
-    };
-    if key.modifiers.contains(KeyModifiers::SHIFT) {
-        Some(shifted_ascii_char(ch).unwrap_or(ch))
-    } else {
-        Some(ch)
-    }
-}
-
-fn shifted_ascii_char(ch: char) -> Option<char> {
-    match ch {
-        'a'..='z' => Some(ch.to_ascii_uppercase()),
-        '1' => Some('!'),
-        '2' => Some('@'),
-        '3' => Some('#'),
-        '4' => Some('$'),
-        '5' => Some('%'),
-        '6' => Some('^'),
-        '7' => Some('&'),
-        '8' => Some('*'),
-        '9' => Some('('),
-        '0' => Some(')'),
-        '-' => Some('_'),
-        '=' => Some('+'),
-        '[' => Some('{'),
-        ']' => Some('}'),
-        '\\' => Some('|'),
-        ';' => Some(':'),
-        '\'' => Some('"'),
-        ',' => Some('<'),
-        '.' => Some('>'),
-        '/' => Some('?'),
-        '`' => Some('~'),
+    let stripped = key.modifiers.difference(KeyModifiers::SHIFT);
+    match key.code {
+        KeyCode::Char(ch) if ch.is_ascii_alphabetic() && !stripped.is_empty() => Some(
+            TerminalKey::new(KeyCode::Char(ch.to_ascii_lowercase()), stripped),
+        ),
+        KeyCode::Char(' ') => Some(TerminalKey::new(KeyCode::Char(' '), stripped)),
         _ => None,
     }
 }
@@ -1067,5 +1112,166 @@ mod tests {
         }
         assert_eq!(app.state.mode, Mode::Terminal);
         assert!(app.state.copy_mode.is_none());
+    }
+
+    /// Build a copy-mode test app whose keybinds come from the given `[keys]`
+    /// config, so tests exercise the real config parse + match path.
+    fn app_with_copy_keys(bytes: &[u8], keys_toml: &str) -> (App, crate::layout::PaneId) {
+        let (mut app, pane_id) = app_with_copy_screen(bytes);
+        let config: crate::config::Config = toml::from_str(keys_toml).expect("valid config");
+        app.state.keybinds = config.keybinds();
+        (app, pane_id)
+    }
+
+    const EMACS_COPY_KEYS: &str = r#"
+[keys.copy_mode_keys]
+cursor_left = "ctrl+b"
+cursor_down = "ctrl+n"
+cursor_up = "ctrl+p"
+cursor_right = "ctrl+f"
+word_next = "alt+f"
+word_prev = "alt+b"
+begin_selection = "ctrl+space"
+copy = ["alt+w", "ctrl+w"]
+cancel = "ctrl+g"
+"#;
+
+    #[tokio::test]
+    async fn copy_mode_configured_ctrl_motions_move_cursor() {
+        let (mut app, _) = app_with_copy_keys(b"alpha\r\nbeta\r\n", EMACS_COPY_KEYS);
+        app.state.enter_copy_mode(&app.terminal_runtimes);
+        if let Some(copy_mode) = app.state.copy_mode.as_mut() {
+            copy_mode.cursor_row = 0;
+            copy_mode.cursor_col = 0;
+        }
+
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        assert_eq!(app.state.copy_mode.expect("copy mode").cursor_col, 1);
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert_eq!(app.state.copy_mode.expect("copy mode").cursor_row, 1);
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert_eq!(app.state.copy_mode.expect("copy mode").cursor_row, 0);
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        assert_eq!(app.state.copy_mode.expect("copy mode").cursor_col, 0);
+    }
+
+    #[tokio::test]
+    async fn copy_mode_configured_ctrl_w_copies_selection_and_exits() {
+        let (mut app, _) = app_with_copy_keys(b"alpha\nbeta\n", EMACS_COPY_KEYS);
+        app.state.enter_copy_mode(&app.terminal_runtimes);
+        if let Some(copy_mode) = app.state.copy_mode.as_mut() {
+            copy_mode.cursor_row = 0;
+            copy_mode.cursor_col = 0;
+        }
+
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char(' '), KeyModifiers::CONTROL));
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+
+        assert_eq!(copy_mode_clipboard_text(&mut app), "alp");
+        assert_eq!(app.state.mode, Mode::Terminal);
+        assert!(app.state.copy_mode.is_none());
+    }
+
+    #[tokio::test]
+    async fn copy_mode_configured_alt_w_also_copies_selection() {
+        let (mut app, _) = app_with_copy_keys(b"alpha\nbeta\n", EMACS_COPY_KEYS);
+        app.state.enter_copy_mode(&app.terminal_runtimes);
+        if let Some(copy_mode) = app.state.copy_mode.as_mut() {
+            copy_mode.cursor_row = 0;
+            copy_mode.cursor_col = 0;
+        }
+
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char(' '), KeyModifiers::CONTROL));
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('w'), KeyModifiers::ALT));
+
+        assert_eq!(copy_mode_clipboard_text(&mut app), "al");
+        assert_eq!(app.state.mode, Mode::Terminal);
+    }
+
+    #[tokio::test]
+    async fn copy_mode_configured_alt_word_motions() {
+        let (mut app, _) = app_with_copy_keys(b"foo bar baz\n", EMACS_COPY_KEYS);
+        app.state.enter_copy_mode(&app.terminal_runtimes);
+        if let Some(copy_mode) = app.state.copy_mode.as_mut() {
+            copy_mode.cursor_row = 0;
+            copy_mode.cursor_col = 0;
+        }
+
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('f'), KeyModifiers::ALT));
+        assert_eq!(app.state.copy_mode.expect("copy mode").cursor_col, 4);
+
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        assert_eq!(app.state.copy_mode.expect("copy mode").cursor_col, 0);
+    }
+
+    #[tokio::test]
+    async fn copy_mode_configured_cancel_exits_without_copy() {
+        let (mut app, _) = app_with_copy_keys(b"alpha\nbeta\n", EMACS_COPY_KEYS);
+        app.state.enter_copy_mode(&app.terminal_runtimes);
+        if let Some(copy_mode) = app.state.copy_mode.as_mut() {
+            copy_mode.cursor_row = 0;
+            copy_mode.cursor_col = 0;
+        }
+
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char(' '), KeyModifiers::CONTROL));
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+
+        assert_eq!(app.state.mode, Mode::Terminal);
+        assert!(app.state.copy_mode.is_none());
+        assert!(app.event_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn copy_mode_remapped_key_drops_original_vi_binding() {
+        // cursor_right is remapped to ctrl+f, so the vi default "l" no longer moves.
+        let (mut app, _) = app_with_copy_keys(b"alpha\nbeta\n", EMACS_COPY_KEYS);
+        app.state.enter_copy_mode(&app.terminal_runtimes);
+        if let Some(copy_mode) = app.state.copy_mode.as_mut() {
+            copy_mode.cursor_row = 0;
+            copy_mode.cursor_col = 2;
+        }
+
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('l'), KeyModifiers::empty()));
+
+        let copy_mode = app.state.copy_mode.expect("copy mode");
+        assert_eq!(copy_mode.cursor_col, 2);
+        assert_eq!(app.state.mode, Mode::Copy);
+    }
+
+    #[tokio::test]
+    async fn copy_mode_ctrl_b_pages_up_with_shift_held() {
+        // Terminals with enhanced key reporting keep the SHIFT bit on
+        // ctrl+shift+B; a held Shift must not break the ctrl+b page binding.
+        let bytes = numbered_lines_bytes(64);
+        let (mut app, pane_id) = app_with_copy_scrollback(&bytes);
+        app.state.enter_copy_mode(&app.terminal_runtimes);
+        let height = app.state.copy_mode.expect("copy mode").cursor_row + 1;
+        let expected_lines = copy_mode_page_lines(height, false);
+
+        app.handle_copy_mode_key(TerminalKey::new(
+            KeyCode::Char('b'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ));
+
+        assert_eq!(copy_mode_offset_from_bottom(&app, pane_id), expected_lines);
+    }
+
+    #[tokio::test]
+    async fn copy_mode_shift_space_begins_selection() {
+        let (mut app, _) = app_with_copy_screen(b"alpha\nbeta\n");
+        app.state.enter_copy_mode(&app.terminal_runtimes);
+        if let Some(copy_mode) = app.state.copy_mode.as_mut() {
+            copy_mode.cursor_row = 0;
+            copy_mode.cursor_col = 0;
+        }
+
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char(' '), KeyModifiers::SHIFT));
+
+        assert!(app.state.copy_mode.expect("copy mode").selection.is_some());
+        assert_eq!(app.state.mode, Mode::Copy);
     }
 }

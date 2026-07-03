@@ -184,6 +184,36 @@ resize_mode = "prefix+r"
 toggle_sidebar = "prefix+b"
 ```
 
+### Copy-mode keys
+
+Motions and actions used _inside_ copy mode are configured separately under `[keys.copy_mode_keys]`. Copy mode is modal, so unmodified printable keys (like `h` or `y`) are allowed here, and `prefix+` does not apply. Each function accepts one key or an array of keys. Defaults are vi-style; set only the functions you want to change and the rest keep their default. A changed binding displaces a default that used the same key, and binding the same key to two functions reports a config diagnostic. Arrow keys, PageUp/PageDown, Home/End, Enter and Esc always work regardless of this table and cannot be rebound.
+
+```toml
+[keys.copy_mode_keys]
+cursor_left = "h"
+cursor_down = "j"
+cursor_up = "k"
+cursor_right = "l"
+line_start = "0"
+line_end = "$"
+first_non_blank = "^"
+word_next = "w"
+word_prev = "b"
+word_end = "e"
+paragraph_prev = "{"
+paragraph_next = "}"
+history_top = "g"
+history_bottom = "G"
+page_up = "ctrl+b"
+page_down = "ctrl+f"
+half_page_up = "ctrl+u"
+half_page_down = "ctrl+d"
+begin_selection = ["v", "space"]
+select_line = "V"
+copy = "y"
+cancel = "q"
+```
+
 Optional actions are unset by default. Bind them with `prefix+` for prefix-mode behavior, or with an explicit modified chord when you intentionally want a direct shortcut:
 
 ```toml
